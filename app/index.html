@@ -5379,13 +5379,14 @@
         /* ---- Crisp export ------------------------------------------------- */
         const baseExportPngPreset = exportPngPreset;
         exportPngPreset = async function infiniteExportPngPreset(presetName) {
+          if (state.exporting) return;
           flushRenderJob();
+          commitViewPreviewNow();
           commitLiveStroke();
           if (presetName === "current" || !state.strokeLog.length) {
             return baseExportPngPreset(presetName);
           }
           // Sized presets: re-render the world at target resolution.
-          if (state.exporting) return;
           if (!exportPresets[presetName]) return;
           state.exporting = true;
           updateUi();

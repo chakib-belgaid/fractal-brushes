@@ -1,5 +1,6 @@
 const { pathToFileURL } = require("url");
 const path = require("path");
+const { readFile } = require("fs/promises");
 
 const playwrightTestPath = require.resolve("playwright/test", {
   paths: [__dirname, process.cwd(), "/opt/homebrew/lib/node_modules"]
@@ -473,6 +474,54 @@ test("world render is deterministic: two replays produce identical pixels", asyn
   });
   expect(first).toBe(second);
 });
+
+for (const preset of ["current", "wide4k"]) {
+  test(`immediate ${preset} PNG export includes the pending zoom`, async ({ page }, testInfo) => {
+    const errors = await setupPage(page);
+    await drawStroke(page, 330, 270, 570);
+    const canvasDimensions = await page.locator("#art").evaluate((canvas) => {
+      window.__fractal.renderWorldSync();
+      return [canvas.width, canvas.height];
+    });
+
+    async function exportPng(zoomFirst) {
+      if (preset === "wide4k") await page.locator("#exportToggle").click();
+      const downloading = page.waitForEvent("download");
+      const view = await page.evaluate(({ preset, zoomFirst }) => {
+        if (zoomFirst) {
+          // Trigger zoom and export in one browser task so the debounce cannot win the race.
+          document.getElementById("stage").dispatchEvent(new WheelEvent("wheel", {
+            deltaY: -180, clientX: 410, clientY: 330, bubbles: true, cancelable: true
+          }));
+        }
+        const { state } = window.__fractal;
+        const previewScale = state.zoom;
+        if (preset === "current") {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "p" }));
+        } else {
+          document.querySelector("[data-export='wide4k']").click();
+        }
+        return { previewScale, committedView: { ...state.view }, remainingZoom: state.zoom };
+      }, { preset, zoomFirst });
+      return { download: await downloading, view };
+    }
+
+    const immediate = await exportPng(true);
+    await immediate.download.saveAs(testInfo.outputPath("immediate-export.png"));
+    expect(immediate.view.previewScale).toBeGreaterThan(1);
+    expect(immediate.view.remainingZoom).toBe(1);
+    expect(immediate.view.committedView.scale).toBe(immediate.view.previewScale);
+    expect(immediate.view.committedView.x).not.toBe(0);
+
+    const settled = await exportPng(false);
+    const immediatePng = await readFile(await immediate.download.path());
+    const settledPng = await readFile(await settled.download.path());
+    expect(immediatePng.equals(settledPng)).toBe(true);
+    const dimensions = [immediatePng.readUInt32BE(16), immediatePng.readUInt32BE(20)];
+    expect(dimensions).toEqual(preset === "current" ? canvasDimensions : [3840, 2160]);
+    expect(errors).toEqual([]);
+  });
+}
 
 test("4K export re-renders crisply at target resolution", async ({ page }) => {
   await setupPage(page);
